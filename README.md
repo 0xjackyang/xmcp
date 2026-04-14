@@ -78,6 +78,12 @@ Use `X_API_TOOL_ALLOWLIST` to load a small, explicit set of tools:
 X_API_TOOL_ALLOWLIST=getUsersByUsername,createPosts,searchPostsRecent
 ```
 
+For bookmark lookup, add the OAuth2-only bookmark tools too:
+
+```
+X_API_TOOL_ALLOWLIST=getUsersMe,getUsersByUsername,getPostsById,searchPostsRecent,getUsersTimeline,getUsersBookmarks,getUsersBookmarkFolders,getUsersBookmarksByFolderId
+```
+
 Whitelisting is applied at startup when the OpenAPI spec is loaded, so restart
 the server after changes. See the full tool list below before building your
 allowlist.
@@ -85,9 +91,10 @@ allowlist.
 ## OAuth1 flow (startup behavior)
 
 On startup, the server opens a browser for OAuth1 consent and waits for the
-callback. Tokens are kept in memory only for the lifetime of the server
-process. Set `X_OAUTH_PRINT_TOKENS=1` to print tokens, or
-`X_OAUTH_PRINT_AUTH_HEADER=1` to print request headers.
+callback. Fresh OAuth1 tokens are now persisted back into `.env` as
+`X_OAUTH_ACCESS_TOKEN` and `X_OAUTH_ACCESS_TOKEN_SECRET` so restarts do not
+require reauth. Set `X_OAUTH_PRINT_TOKENS=*** to print tokens, or
+`X_OAUTH_PRINT_AUTH_HEADER=*** to print request headers.
 
 ## Available tool calls (allowlist-ready)
 
@@ -216,11 +223,29 @@ Below is the full list of tool calls you can whitelist via
 
 ## Generate an OAuth2 user token (optional)
 
+Use this when your allowlist contains OAuth2-only endpoints such as bookmarks.
+
 1. Add `CLIENT_ID` and `CLIENT_SECRET` to your `.env`.
-2. Update `redirect_uri` in `generate_authtoken.py` to match your app settings.
-3. Run `python generate_authtoken.py` and follow the prompts.
-4. Copy the printed access token into `.env` as `X_OAUTH_ACCESS_TOKEN`.
-   If your flow returns a secret, store it as `X_OAUTH_ACCESS_TOKEN_SECRET`.
+2. Make sure your X app allows OAuth2 PKCE and exact-match callback validation.
+3. Register the callback URL from your `.env` (Spark default:
+   `http://127.0.0.1:8976/oauth/callback`).
+4. Ensure the app has scopes needed for bookmarks:
+   `bookmark.read,tweet.read,users.read,offline.access`.
+5. Run:
+
+```bash
+python generate_authtoken.py
+```
+
+The helper stores the OAuth2 token set back into `.env` as:
+
+- `X_OAUTH2_ACCESS_TOKEN`
+- `X_OAUTH2_REFRESH_TOKEN`
+- `X_OAUTH2_TOKEN_TYPE`
+- `X_OAUTH2_EXPIRES_AT`
+
+The server will automatically refresh the OAuth2 token when `offline.access`
+is present.
 
 ## Run the Grok MCP test client (optional)
 
