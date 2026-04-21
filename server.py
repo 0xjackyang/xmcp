@@ -2,6 +2,7 @@ import base64
 import copy
 import hashlib
 import http.server
+import json
 import logging
 import os
 import re
@@ -91,11 +92,79 @@ def collect_comma_params(spec: dict) -> set[str]:
 
 
 def load_openapi_spec() -> dict:
-    url = "https://api.x.com/2/openapi.json"
-    LOGGER.info("Fetching OpenAPI spec from %s", url)
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    return response.json()
+    url = os.getenv("X_OPENAPI_SPEC_URL", "https://api.x.com/2/openapi.json").strip() or "https://api.x.com/2/openapi.json"
+    timeout = _get_env_float("X_OPENAPI_SPEC_TIMEOUT", _get_env_float("X_API_TIMEOUT", 30.0))
+    retries = max(1, _get_env_int("X_OPENAPI_FETCH_RETRIES", 3))
+    backoff_seconds = max(0.0, _get_env_float("X_OPENAPI_FETCH_BACKOFF_SECONDS", 2.0))
+    cache_path_raw = os.getenv("X_OPENAPI_SPEC_CACHE_PATH", "").strip()
+    if cache_path_raw:
+        cache_path = Path(cache_path_raw).expanduser()
+    else:
+        xdg_cache_home = os.getenv("XDG_CACHE_HOME", "").strip()
+        cache_root = Path(xdg_cache_home).expanduser() if xdg_cache_home else Path.home() / ".cache"
+        cache_path = cache_root / "xmcp" / "openapi_spec.json"
+
+    def _validate_spec(spec: dict) -> dict:
+        if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+            raise RuntimeError("OpenAPI spec is missing a valid top-level 'paths' object.")
+        return spec
+
+    def _load_cached_spec() -> dict:
+        cached = json.loads(cache_path.read_text())
+        return _validate_spec(cached)
+
+    def _write_cached_spec(spec: dict) -> None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(spec))
+        tmp_path.replace(cache_path)
+
+    last_error: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            LOGGER.info(
+                "Fetching OpenAPI spec from %s (attempt %d/%d)",
+                url,
+                attempt,
+                retries,
+            )
+            response = requests.get(url, timeout=timeout)
+            response.raise_for_status()
+            spec = _validate_spec(response.json())
+            try:
+                _write_cached_spec(spec)
+                LOGGER.info("Cached OpenAPI spec at %s", cache_path)
+            except Exception as cache_write_exc:
+                LOGGER.warning("Fetched live OpenAPI spec but could not update cache %s: %s", cache_path, cache_write_exc)
+            return spec
+        except Exception as exc:
+            last_error = exc
+            LOGGER.warning(
+                "OpenAPI fetch failed on attempt %d/%d: %s",
+                attempt,
+                retries,
+                exc,
+            )
+            if attempt < retries and backoff_seconds > 0:
+                time.sleep(backoff_seconds * attempt)
+
+    if cache_path.exists():
+        try:
+            spec = _load_cached_spec()
+            cached_at = datetime.fromtimestamp(cache_path.stat().st_mtime, tz=timezone.utc)
+            LOGGER.warning(
+                "Using cached OpenAPI spec from %s (cached_at=%s) after fetch failure: %s",
+                cache_path,
+                cached_at.isoformat().replace("+00:00", "Z"),
+                last_error,
+            )
+            return spec
+        except Exception as cache_exc:
+            LOGGER.warning("Cached OpenAPI spec at %s is unusable: %s", cache_path, cache_exc)
+
+    raise RuntimeError(
+        f"Failed to fetch OpenAPI spec from {url} after {retries} attempt(s) and no usable cache was available."
+    ) from last_error
 
 
 def _compile_path_template(path_template: str) -> re.Pattern[str]:
@@ -112,6 +181,16 @@ def _get_env_int(key: str, default: int) -> int:
         return int(raw)
     except ValueError:
         raise RuntimeError(f"{key} must be an integer value.")
+
+
+def _get_env_float(key: str, default: float) -> float:
+    raw = os.getenv(key, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise RuntimeError(f"{key} must be a numeric value.")
 
 
 def _callback_url(host: str, port: int, path: str) -> str:
@@ -746,7 +825,7 @@ def create_mcp() -> FastMCP:
         os.environ["FASTMCP_EXPERIMENTAL_ENABLE_NEW_OPENAPI_PARSER"] = parser_flag
 
     base_url = os.getenv("X_API_BASE_URL", "https://api.x.com")
-    timeout = float(os.getenv("X_API_TIMEOUT", "30"))
+    timeout = _get_env_float("X_API_TIMEOUT", 30.0)
 
     oauth1_client = build_oauth1_client()
     print_oauth_header = is_truthy(os.getenv("X_OAUTH_PRINT_AUTH_HEADER", "0"))

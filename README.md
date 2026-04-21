@@ -29,6 +29,11 @@ FastMCP. Streaming and webhook endpoints are excluded.
    - Server settings (optional):
      - `X_API_BASE_URL` (default `https://api.x.com`)
      - `X_API_TIMEOUT` (default `30`)
+     - `X_OPENAPI_SPEC_URL` (default `https://api.x.com/2/openapi.json`)
+     - `X_OPENAPI_SPEC_TIMEOUT` (default falls back to `X_API_TIMEOUT`)
+     - `X_OPENAPI_FETCH_RETRIES` (default `3`)
+     - `X_OPENAPI_FETCH_BACKOFF_SECONDS` (default `2`)
+     - `X_OPENAPI_SPEC_CACHE_PATH` (default `~/.cache/xmcp/openapi_spec.json`)
      - `MCP_HOST` (default `127.0.0.1`)
      - `MCP_PORT` (default `8000`)
      - `X_API_DEBUG` (default `1`)
@@ -87,6 +92,33 @@ X_API_TOOL_ALLOWLIST=getUsersMe,getUsersByUsername,getPostsById,searchPostsRecen
 Whitelisting is applied at startup when the OpenAPI spec is loaded, so restart
 the server after changes. See the full tool list below before building your
 allowlist.
+
+## OpenAPI startup hardening
+
+At startup XMCP fetches the live X OpenAPI spec and caches the last successful
+copy locally. If the live fetch later fails due to a transient DNS or network
+issue, XMCP retries and then falls back to the cached spec instead of exiting.
+
+Default cache path:
+
+```
+$XDG_CACHE_HOME/xmcp/openapi_spec.json
+```
+
+If `XDG_CACHE_HOME` is unset, XMCP falls back to:
+
+```
+~/.cache/xmcp/openapi_spec.json
+```
+
+Useful knobs:
+
+```
+X_OPENAPI_SPEC_TIMEOUT=30
+X_OPENAPI_FETCH_RETRIES=3
+X_OPENAPI_FETCH_BACKOFF_SECONDS=2
+X_OPENAPI_SPEC_CACHE_PATH=/custom/path/openapi_spec.json
+```
 
 ## OAuth1 flow (startup behavior)
 
